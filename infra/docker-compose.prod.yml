@@ -1,0 +1,97 @@
+# Production stack — single-host deployment template.
+#
+# Usage:
+#   1. Fill ./.env (see ../.env.example + docs/DEPLOYMENT.md)
+#   2. docker compose -f infra/docker-compose.prod.yml --env-file .env up -d
+#   3. docker compose -f infra/docker-compose.prod.yml exec backend \
+#        alembic upgrade head
+#   4. Verify: curl localhost:8080/healthz
+#
+# Front this with a TLS-terminating reverse proxy (Caddy / Cloudflare /
+# nginx-proxy / your platform) — nginx in the frontend container serves
+# plain HTTP and assumes the outer hop handles TLS.
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tutor}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-tutor}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tutor}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: tutor-backend:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: ../.env
+    environment:
+      APP_ENV: prod
+      STORAGE_BACKEND: postgres
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-tutor}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tutor}
+    ports:
+      - "127.0.0.1:8000:8000"   # bound to loopback; reverse-proxied by frontend
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # Push-notification sender. A small stdlib Python loop wakes at the
+  # configured UTC hour each day and runs scripts.push_daily. Idempotent —
+  # dead subscriptions auto-removed inside the script. No external cron
+  # daemon needed (keeps the slim image free of extra packages).
+  push-daily:
+    image: tutor-backend:latest
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    env_file: ../.env
+    environment:
+      APP_ENV: prod
+      STORAGE_BACKEND: postgres
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-tutor}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-tutor}
+    # 23:00 UTC ≈ 08:00 KST — adjust to your audience's morning.
+    command:
+      - python
+      - -m
+      - scripts.run_daily_loop
+      - --hour
+      - "23"
+      - --minute
+      - "0"
+      - --module
+      - scripts.push_daily
+
+  # Static SPA + reverse proxy to backend. Bind on :8080 so a host-level
+  # TLS proxy (Caddy / Cloudflare tunnel / etc.) can front it on :443.
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    image: tutor-frontend:latest
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:

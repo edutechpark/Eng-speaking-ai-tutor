@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Env / secrets
+.env
+.env.local
+*.local
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Data / artifacts
+*.sqlite3
+audio_cache/
+*.log
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Internal Claude Code session data — not for public repo
+.claude/

@@ -1,0 +1,57 @@
+# Live eval — calls the REAL Claude API. Opt-in (manual dispatch or weekly cron)
+# because it costs tokens and requires an organization secret. This is the
+# model-upgrade gate referenced in docs/AGENTS.md §3.
+#
+# Workflow:
+#   1. Anthropic releases a newer model (e.g. claude-opus-4-8).
+#   2. Bump MODEL_DEEP / MODEL_BALANCED / MODEL_REALTIME in repo .env.example
+#      or via the model_overrides env block below.
+#   3. Trigger this workflow manually from the Actions tab.
+#   4. Inspect the report; fix prompts/gates or pin the prior model accordingly.
+
+name: Eval (live)
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent:
+        description: "Only run cases for this agent (blank = all)"
+        required: false
+        default: ""
+      tag:
+        description: "Filter by tag (smoke / regression / edge)"
+        required: false
+        default: ""
+  schedule:
+    # Weekly Sunday 03:00 UTC — sanity check current models drift.
+    - cron: "0 3 * * 0"
+
+jobs:
+  eval-live:
+    name: Eval golden suite — live mode
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run eval (live)
+        run: |
+          ARGS="--live"
+          if [ -n "${{ inputs.agent }}" ]; then ARGS="$ARGS --agent ${{ inputs.agent }}"; fi
+          if [ -n "${{ inputs.tag }}" ];   then ARGS="$ARGS --tag ${{ inputs.tag }}";   fi
+          python -m scripts.eval run $ARGS
